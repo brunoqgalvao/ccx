@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { sha256hex } from '../src/creds';
 import { LIVE_SERVICE, vaultService } from '../src/keychain';
 import { activate, importAccount, refreshParked, resolveOwner, syncBack } from '../src/vault';
-import { blob, fakeApi, fakeDeps, fakeKeychain } from './fakes';
+import { blob, fakeApi, fakeDeps, fakeKeychain, failingWriteKeychain, mutatingReadKeychain } from './fakes';
 
 async function depsWithAccounts() {
   const kc = fakeKeychain({
@@ -22,14 +22,14 @@ describe('resolveOwner', () => {
     const { d } = await depsWithAccounts();
     const api = fakeApi();
     d.api = api;
-    expect(await resolveOwner(d)).toEqual({ kind: 'owned', name: 'personal' });
+    expect(await resolveOwner(d)).toEqual({ kind: 'owned', name: 'personal', blob: blob('at-p', 'rt-p') });
     expect(api.calls).toHaveLength(0);
   });
   test('hash miss resolves via profile uuid', async () => {
     const { d, kc } = await depsWithAccounts();
     kc.store.set(LIVE_SERVICE, blob('at-p2', 'rt-p2')); // rotated out-of-band
     d.api = fakeApi({ profile: () => ({ ok: true, uuid: 'uuid-p', email: 'p@x' }) });
-    expect(await resolveOwner(d)).toEqual({ kind: 'owned', name: 'personal' });
+    expect(await resolveOwner(d)).toEqual({ kind: 'owned', name: 'personal', blob: blob('at-p2', 'rt-p2') });
   });
   test('401 on profile → refresh live pair in place, then resolve', async () => {
     const { d, kc } = await depsWithAccounts();
@@ -38,7 +38,7 @@ describe('resolveOwner', () => {
       profile: (t) => (t === 'fresh' ? { ok: true, uuid: 'uuid-p', email: 'p@x' } : { ok: false, status: 401 }),
       refresh: () => ({ ok: true, tokens: { accessToken: 'fresh', refreshToken: 'rt-p3', expiresAt: 1 } }),
     });
-    expect(await resolveOwner(d)).toEqual({ kind: 'owned', name: 'personal' });
+    expect(await resolveOwner(d)).toEqual({ kind: 'owned', name: 'personal', blob: blob('fresh', 'rt-p3', 1) });
     expect(JSON.parse(kc.store.get(LIVE_SERVICE)!).claudeAiOauth.refreshToken).toBe('rt-p3');
   });
   test('unknown uuid → foreign', async () => {
@@ -142,5 +142,52 @@ describe('refreshParked', () => {
     expect(r.ok).toBe(false);
     expect(d.state.accounts.work.needsLogin).toBe(true);
     expect((d as any).notifications.length).toBe(1);
+  });
+});
+
+describe('adversarial: token-non-loss', () => {
+  test('TOCTOU: live slot swapped mid-resolution never contaminates the resolved owner vault entry', async () => {
+    const { d, kc } = await depsWithAccounts();
+    d.api = fakeApi({ profile: () => ({ ok: true, uuid: 'uuid-p', email: 'p@x' }) });
+    // resolveOwner's single read sees personal's rotated blob; every later read sees work's
+    d.kc = mutatingReadKeychain(kc, LIVE_SERVICE, [blob('at-p2', 'rt-p2')]);
+    kc.store.set(LIVE_SERVICE, blob('at-w9', 'rt-w9'));
+    expect((await syncBack(d)).ok).toBe(true);
+    expect(kc.store.get(vaultService('personal'))).toBe(blob('at-p2', 'rt-p2'));
+  });
+  test('stale activeAccount cannot rotate the live pair (live-slot predicate)', async () => {
+    const { d, kc } = await depsWithAccounts();
+    kc.store.set(LIVE_SERVICE, blob('at-w', 'rt-w')); // work is REALLY live...
+    d.state.activeAccount = 'personal';               // ...but state is stale
+    const api = fakeApi({ refresh: () => ({ ok: true, tokens: { accessToken: 'x', refreshToken: 'y', expiresAt: 1 } }) });
+    d.api = api;
+    expect((await refreshParked(d, 'work')).ok).toBe(false);
+    expect(api.calls.filter((c) => c.startsWith('refresh:'))).toHaveLength(0); // pair never consumed
+  });
+  test('empty-uuid profile responses are never treated as an identity', async () => {
+    const { d, kc } = await depsWithAccounts();
+    kc.store.set(LIVE_SERVICE, blob('at-x', 'rt-x'));
+    d.api = fakeApi({ profile: () => ({ ok: true, uuid: '', email: '' }) });
+    expect(await resolveOwner(d)).toEqual({ kind: 'unresolved' });
+  });
+  test('import refuses to clobber an unvouched vault entry after state loss', async () => {
+    const { d, kc } = await depsWithAccounts();
+    delete d.state.accounts.work; // state.json rebuilt; the Keychain entry survived
+    d.api = fakeApi({ profile: () => ({ ok: true, uuid: 'uuid-p', email: 'p@x' }) });
+    expect((await importAccount(d, 'work')).ok).toBe(false);
+    expect(kc.store.get(vaultService('work'))).toBe(blob('at-w', 'rt-w')); // untouched
+  });
+  test('vault write failure during syncBack defers with syncPending instead of throwing', async () => {
+    const { d, kc } = await depsWithAccounts();
+    kc.store.set(LIVE_SERVICE, blob('at-p2', 'rt-p2'));
+    d.api = fakeApi({ profile: () => ({ ok: true, uuid: 'uuid-p', email: 'p@x' }) });
+    d.kc = failingWriteKeychain(kc, (s) => s === vaultService('personal'));
+    const r = await syncBack(d);
+    expect(r.ok).toBe(false);
+    expect(d.state.syncPending).toBe(true);
+  });
+  test('refreshParked on an unknown account fails cleanly, not with a TypeError', async () => {
+    const { d } = await depsWithAccounts();
+    expect((await refreshParked(d, 'ghost')).ok).toBe(false);
   });
 });

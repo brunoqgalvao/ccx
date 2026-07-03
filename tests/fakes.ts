@@ -37,6 +37,38 @@ export function blob(at: string, rt: string, expiresAt = 9_999_999_999_999): str
   });
 }
 
+export function mutatingReadKeychain(
+  inner: Keychain & { store: Map<string, string> },
+  service: string,
+  firstReads: (string | null)[],
+): Keychain & { store: Map<string, string> } {
+  let i = 0;
+  return {
+    store: inner.store,
+    async read(s) {
+      if (s === service && i < firstReads.length) return firstReads[i++];
+      return inner.read(s);
+    },
+    write: (s, v) => inner.write(s, v),
+    remove: (s) => inner.remove(s),
+  };
+}
+
+export function failingWriteKeychain(
+  inner: Keychain & { store: Map<string, string> },
+  failFor: (service: string) => boolean,
+): Keychain & { store: Map<string, string> } {
+  return {
+    store: inner.store,
+    read: (s) => inner.read(s),
+    async write(s, v) {
+      if (failFor(s)) throw new Error(`injected write failure for ${s}`);
+      return inner.write(s, v);
+    },
+    remove: (s) => inner.remove(s),
+  };
+}
+
 export function fakeDeps(over: Partial<Deps> = {}): Deps & { notifications: string[] } {
   const notifications: string[] = [];
   const d = {
