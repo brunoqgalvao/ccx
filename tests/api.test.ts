@@ -33,7 +33,7 @@ describe('fetchUsage', () => {
     expect(res).toEqual({ ok: false, status: 429 });
   });
   test('network errors become status 0', async () => {
-    const fn = (async () => { throw new Error('boom'); }) as unknown as typeof fetch;
+    const fn = (async () => { throw new Error('boom'); }) as unknown as typeof fetch; // double-cast: bun-types' fetch has statics
     const res = await realApi(DEFAULT_CONFIG, fn, () => NOW).fetchUsage('t');
     expect(res).toEqual({ ok: false, status: 0 });
   });
@@ -66,5 +66,11 @@ describe('refreshTokens', () => {
       Response.json({ error: 'invalid_grant' }, { status: 400 }));
     const res = await realApi(DEFAULT_CONFIG, fn, () => NOW).refreshTokens('dead');
     expect(res).toEqual({ ok: false, invalidGrant: true });
+  });
+  test('200 with a token-less or non-JSON body is a failure, not a success', async () => {
+    const html = stubFetch(() => new Response('<html>captive portal</html>', { status: 200 }));
+    expect(await realApi(DEFAULT_CONFIG, html.fn, () => NOW).refreshTokens('rt')).toEqual({ ok: false, invalidGrant: false });
+    const empty = stubFetch(() => Response.json({}));
+    expect(await realApi(DEFAULT_CONFIG, empty.fn, () => NOW).refreshTokens('rt')).toEqual({ ok: false, invalidGrant: false });
   });
 });

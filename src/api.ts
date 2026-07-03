@@ -55,6 +55,9 @@ export function realApi(cfg: Config, fetchFn: typeof fetch = fetch, now: () => D
         });
         const j: any = await r.json().catch(() => ({}));
         if (!r.ok) return { ok: false, invalidGrant: j?.error === 'invalid_grant' };
+        // a 200 without a token (captive portal, proxy error page) must NOT flow into patchTokens —
+        // spreading accessToken: undefined would silently corrupt the credential blob
+        if (typeof j.access_token !== 'string') return { ok: false, invalidGrant: false };
         return {
           ok: true,
           tokens: {

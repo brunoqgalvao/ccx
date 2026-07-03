@@ -34,6 +34,14 @@ describe('patchTokens', () => {
   });
 });
 
+describe('patchTokens edge shapes', () => {
+  test('throws on non-object blobs instead of silently dropping the update', () => {
+    const t = { accessToken: 'a', refreshToken: 'r', expiresAt: 1 };
+    expect(() => patchTokens('[]', t)).toThrow();
+    expect(() => patchTokens('null', t)).toThrow();
+  });
+});
+
 describe('sha256hex', () => {
   test('matches known digest', async () => {
     expect(await sha256hex('abc')).toBe(
