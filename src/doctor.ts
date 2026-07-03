@@ -7,6 +7,14 @@ import { escapeSecurityArg, LIVE_SERVICE, SECURITY_LINE_BUDGET, vaultService } f
 
 interface Check { name: string; ok: boolean; detail: string; hard: boolean; }
 
+function failDetail(status: number): string {
+  if (status === 429) return 'rate-limited (429) — retry later; consider disabling onwatch API polling';
+  if (status === 401) return 'unauthorized (401) — token likely just expired; re-run after `ccx status`';
+  if (status === 0) return 'network failure — offline or endpoint unreachable';
+  return `endpoint returned status ${status}`;
+}
+
+
 export async function runDoctor(d: Deps): Promise<number> {
   const checks: Check[] = [];
 
@@ -40,20 +48,32 @@ export async function runDoctor(d: Deps): Promise<number> {
 
   // 3. Per-account vault + endpoints
   for (const [name, account] of Object.entries(d.state.accounts)) {
-    const blob = await d.kc.read(vaultService(name));
+    let blob: string | null = null;
+    try {
+      blob = await d.kc.read(vaultService(name));
+    } catch (e) {
+      // doctor diagnoses keychain trouble — it must report it, never crash on it
+      checks.push({ name: `vault:${name}`, ok: false, detail: `keychain read failed: ${e instanceof Error ? e.message : String(e)}`, hard: false });
+      continue;
+    }
     const tokens = blob ? parseTokens(blob) : null;
     checks.push({ name: `vault:${name}`, ok: !!tokens, detail: tokens ? 'entry parseable' : 'missing/unparseable — re-run ccx import', hard: false });
-    if (tokens) {
-      const profile = await d.api.fetchProfile(tokens.accessToken);
-      const match = profile.ok && profile.uuid === account.accountUuid;
-      checks.push({
-        name: `profile:${name}`, ok: !!match,
-        detail: profile.ok ? (match ? `uuid matches (${account.email})` : 'UUID MISMATCH — wrong creds in vault?') : `unreachable (status ${(profile as any).status})`,
-        hard: false,
-      });
-      const usage = await d.api.fetchUsage(tokens.accessToken);
-      checks.push({ name: `usage:${name}`, ok: usage.ok, detail: usage.ok ? `${usage.gauges.length} gauges` : `status ${(usage as any).status} (429 = rate-limited, retry later; consider disabling onwatch API polling)`, hard: false });
+    if (!tokens) continue;
+    if (tokens.expiresAt && tokens.expiresAt < d.now().getTime()) {
+      // an expired access token is the NORMAL parked state; probing the endpoints with it
+      // would just render misleading 401 warnings and burn the rate-limited budget
+      checks.push({ name: `token:${name}`, ok: true, detail: 'access token expired (normal when parked — refreshes on next poll)', hard: false });
+      continue;
     }
+    const profile = await d.api.fetchProfile(tokens.accessToken);
+    const match = profile.ok && profile.uuid === account.accountUuid;
+    checks.push({
+      name: `profile:${name}`, ok: !!match,
+      detail: profile.ok ? (match ? `uuid matches (${account.email})` : 'UUID MISMATCH — wrong creds in vault?') : failDetail((profile as any).status),
+      hard: false,
+    });
+    const usage = await d.api.fetchUsage(tokens.accessToken);
+    checks.push({ name: `usage:${name}`, ok: usage.ok, detail: usage.ok ? `${usage.gauges.length} gauges` : failDetail((usage as any).status), hard: false });
   }
 
   // 4. claude binary

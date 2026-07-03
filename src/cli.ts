@@ -37,13 +37,33 @@ Usage:
 
 async function main(): Promise<number> {
   const argv = process.argv.slice(2);
-  const d = makeDeps();
-
-  // deferred sync retry (spec: "retry on the next ccx invocation")
-  if (d.state.syncPending && argv[0] !== 'statusline') {
-    await syncBack(d);
+  if (argv[0] === 'help' || argv[0] === '--help' || argv[0] === '-h') {
+    console.log(HELP); // before makeDeps: help must work even when the keychain user is unresolvable
+    return 0;
   }
 
+  let d: Deps;
+  try {
+    d = makeDeps();
+  } catch (e) {
+    console.error(`ccx: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+
+  try {
+    // deferred sync retry (spec: "retry on the next ccx invocation")
+    if (d.state.syncPending && argv[0] !== 'statusline') {
+      const r = await syncBack(d);
+      if (!r.ok) console.error(`ccx: deferred sync still failing — ${r.reason}`);
+    }
+    return await dispatch(d, argv);
+  } catch (e) {
+    console.error(`ccx: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+}
+
+async function dispatch(d: Deps, argv: string[]): Promise<number> {
   switch (argv[0]) {
     case 'status': return runStatus(d, argv.slice(1));
     case 'swap': return runSwap(d, argv.slice(1));
@@ -61,7 +81,6 @@ async function main(): Promise<number> {
     }
     case 'statusline': { await runStatusline(d); return 0; }
     case 'doctor': return runDoctor(d);
-    case 'help': case '--help': case '-h': { console.log(HELP); return 0; }
     default: return runLaunch(d, argv);
   }
 }
