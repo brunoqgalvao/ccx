@@ -40,6 +40,12 @@ describe('checkAndNotify', () => {
     checkAndNotify(d); // second escalation 0 min later → throttled
     expect(d.notifications).toHaveLength(1);
   });
+  test('state is persisted before notifications fire (no spam when saveState throws)', () => {
+    const d = withSnapshot([g('weekly_scoped', 75, 'warning')]);
+    d.saveState = () => { throw new Error('disk full'); };
+    expect(() => checkAndNotify(d)).toThrow();
+    expect(d.notifications).toHaveLength(0); // never announced a transition we failed to record
+  });
   test('warning→critical escalates even within the throttle window', () => {
     const d = withSnapshot([g('session', 80, 'warning')]);
     checkAndNotify(d);

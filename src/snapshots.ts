@@ -49,6 +49,9 @@ export function mergeStatusline(
   parsed: { model?: string; gauges: Gauge[] },
   now: Date,
 ): Snapshot {
+  // an input without usable rate_limits (API-key session, shape change) must never wipe
+  // real gauges or fresh-stamp the snapshot — that would make the account look limitless
+  if (parsed.gauges.length === 0 && prev) return prev;
   const scoped = prev?.gauges.filter((g) => g.kind === 'weekly_scoped') ?? [];
   return {
     fetchedAt: now.toISOString(),

@@ -66,4 +66,8 @@ describe('mergeStatusline', () => {
     const merged = mergeStatusline(undefined, parseStatusline(statuslineFixture, DEFAULT_CONFIG), NOW);
     expect(merged.gauges).toHaveLength(2);
   });
+  test('empty statusline parse never wipes or fresh-stamps an existing snapshot', () => {
+    const prev = { fetchedAt: '2026-07-03T17:00:00Z', source: 'poll' as const, gauges: parseUsageResponse(usageFixture, NOW) };
+    expect(mergeStatusline(prev, { model: 'x', gauges: [] }, NOW)).toBe(prev);
+  });
 });

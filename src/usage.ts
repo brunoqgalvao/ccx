@@ -13,6 +13,11 @@ export async function pollAccount(d: Deps, name: string, opts: { force?: boolean
   if (!opts.force && d.now().getTime() - last < d.cfg.pollMinIntervalS * 1000) return;
 
   try {
+    // pin the backoff FIRST: dedupes overlapping invocations (statusline fires ~every 300ms
+    // across possibly-concurrent sessions) and caps every failure mode at once per interval
+    account.lastPoll = d.now().toISOString();
+    d.saveState(d.state);
+
     let isActive = d.state.activeAccount === name;
     if (isActive) {
       // state.activeAccount is a cached opinion (see vault.ts) — verify the live pair really
@@ -36,17 +41,11 @@ export async function pollAccount(d: Deps, name: string, opts: { force?: boolean
     if (!tokens) return;
 
     if (!isActive && tokens.expiresAt && tokens.expiresAt < d.now().getTime() + EXPIRY_MARGIN_MS) {
-      if (!(await refreshParked(d, name)).ok) {
-        // back off; polling with the dead token would 401 → second refresh → duplicate notification
-        account.lastPoll = d.now().toISOString();
-        d.saveState(d.state);
-        return;
-      }
+      // backoff is already pinned; bailing here avoids 401 → second refresh → duplicate notification
+      if (!(await refreshParked(d, name)).ok) return;
       tokens = await readTokens();
       if (!tokens) return;
     }
-
-    account.lastPoll = d.now().toISOString(); // set even on failure: honors min interval as backoff
 
     let result = await d.api.fetchUsage(tokens.accessToken);
     if (!result.ok && result.status === 401 && !isActive) {

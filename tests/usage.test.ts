@@ -101,6 +101,13 @@ describe('pollAccount', () => {
 });
 
 describe('hardened-vault interplay', () => {
+  test('lastPoll is pinned before any network call (concurrent-invocation dedup)', async () => {
+    const { d } = await twoAccountDeps();
+    let lastPollAtFetchTime: string | undefined;
+    d.api = fakeApi({ usage: () => { lastPollAtFetchTime = d.state.accounts.work.lastPoll; return okUsage(); } });
+    await pollAccount(d, 'work');
+    expect(lastPollAtFetchTime).toBe(NOW.toISOString());
+  });
   test('active-account poll falls back to the vault entry when the live slot holds someone else', async () => {
     const { d, kc } = await twoAccountDeps();
     kc.store.set(LIVE_SERVICE, blob('at-w', 'rt-w')); // out-of-band: work is REALLY live
