@@ -73,6 +73,25 @@ describe('assessFailover', () => {
     });
     expect(r.action).toBe('wait');
   });
+  test('dual hit where only one resets soon → switch, not a useless wait', () => {
+    const r = assessFailover({
+      used: { name: 'p', snapshot: snap([
+        g('session', 100, { isActive: true, resetsAt: IN_10_MIN }),
+        g('weekly_all', 100, { isActive: true, resetsAt: IN_3_H }),
+      ]) },
+      others: [{ name: 'w', snapshot: snap([g('session', 5), g('weekly_all', 10)]) }],
+      model: MODEL, cfg: DEFAULT_CONFIG, now: NOW,
+    });
+    expect(r).toMatchObject({ action: 'switch', to: 'w' });
+  });
+  test('dead-end wait reports the soonest relief across accounts', () => {
+    const r = assessFailover({
+      used: { name: 'p', snapshot: snap([g('weekly_all', 100, { isActive: true, resetsAt: IN_3_H })]) },
+      others: [{ name: 'w', snapshot: snap([g('weekly_all', 97, { severity: 'critical', resetsAt: IN_10_MIN })]) }],
+      model: MODEL, cfg: DEFAULT_CONFIG, now: NOW,
+    });
+    expect(r).toMatchObject({ action: 'wait', resetsAt: IN_10_MIN });
+  });
   test('needsLogin account is not a switch target', () => {
     const r = assessFailover({
       used: { name: 'p', snapshot: snap([g('session', 100, { isActive: true })]) },

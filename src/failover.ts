@@ -1,5 +1,5 @@
 import type { Candidate } from './picker';
-import { effectiveHeadroom, gaugeApplies, generalHeadroom } from './picker';
+import { bindingGauge, effectiveHeadroom, gaugeApplies, generalHeadroom } from './picker';
 import type { Config, Gauge } from './types';
 
 export type FailoverAction =
@@ -26,11 +26,16 @@ export function assessFailover(args: {
   if (hits.length === 0) return { action: 'none' };
   const binding = hits.sort((a, b) => b.percent - a.percent)[0];
 
-  const waitMs = Date.parse(binding.resetsAt) - now.getTime();
-  if (waitMs <= cfg.switchMinResetWaitMin * 60_000) {
+  // Cache-aware wait applies only when EVERY hit gauge resets within the threshold —
+  // waiting out one gauge while another stays blocked for hours brings no relief.
+  const allParseable = hits.every((gauge) => Number.isFinite(Date.parse(gauge.resetsAt)));
+  const lastHit = allParseable
+    ? hits.reduce((a, b) => (Date.parse(a.resetsAt) >= Date.parse(b.resetsAt) ? a : b))
+    : null; // unknown reset time → don't gamble on waiting; fall through to switch
+  if (lastHit && Date.parse(lastHit.resetsAt) - now.getTime() <= cfg.switchMinResetWaitMin * 60_000) {
     return {
       action: 'wait',
-      resetsAt: binding.resetsAt,
+      resetsAt: lastHit.resetsAt,
       reason: 'reset is near; waiting costs less than an uncached context re-read',
     };
   }
@@ -62,9 +67,18 @@ export function assessFailover(args: {
     }
   }
 
+  // Dead end: no account can rescue. Report the SOONEST relief across all accounts (spec §4),
+  // not just the used account's binding reset — the rival's gauge may free up much earlier.
+  const reliefGauges = [
+    ...hits,
+    ...targets
+      .map((o) => bindingGauge(o.snapshot!, model))
+      .filter((gauge): gauge is NonNullable<typeof gauge> => !!gauge),
+  ].filter((gauge) => Number.isFinite(Date.parse(gauge.resetsAt)));
+  const soonest = reliefGauges.sort((a, b) => Date.parse(a.resetsAt) - Date.parse(b.resetsAt))[0] ?? binding;
   return {
     action: 'wait',
-    resetsAt: binding.resetsAt,
-    reason: 'no account has usable headroom; soonest relief is the binding reset',
+    resetsAt: soonest.resetsAt,
+    reason: 'no account has usable headroom; soonest relief across accounts is shown',
   };
 }

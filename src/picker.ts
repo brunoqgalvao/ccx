@@ -7,7 +7,10 @@ export interface Candidate {
 }
 
 export function isStale(s: Snapshot | undefined, cfg: Config, now: Date): boolean {
-  return !s || now.getTime() - Date.parse(s.fetchedAt) > cfg.staleAfterMin * 60_000;
+  if (!s) return true;
+  const fetched = Date.parse(s.fetchedAt);
+  // unparseable timestamps count as stale — conservative beats "garbage reads as fresh"
+  return !Number.isFinite(fetched) || now.getTime() - fetched > cfg.staleAfterMin * 60_000;
 }
 
 export function gaugeApplies(gauge: Gauge, model: string | undefined): boolean {
@@ -18,6 +21,8 @@ export function gaugeApplies(gauge: Gauge, model: string | undefined): boolean {
 
 export function effectiveHeadroom(s: Snapshot, model: string | undefined): number {
   const applicable = s.gauges.filter((gauge) => gaugeApplies(gauge, model));
+  // Zero applicable gauges scores 100% — the parsing layer must never emit an
+  // empty-gauge snapshot on partial failure, or that account looks limitless.
   if (applicable.length === 0) return 100;
   return Math.min(...applicable.map((gauge) => 100 - gauge.percent));
 }
@@ -42,6 +47,7 @@ export interface PickResult {
 }
 
 export function pickAccount(cands: Candidate[], model: string | undefined, cfg: Config, now: Date): PickResult {
+  if (cands.length === 0) throw new Error('pickAccount requires at least one candidate account');
   const usable = cands.filter((c) => !c.needsLogin);
   const pool = usable.length > 0 ? usable : cands;
   const scored = pool

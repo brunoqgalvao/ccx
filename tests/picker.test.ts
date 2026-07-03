@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { bindingGauge, effectiveHeadroom, gaugeApplies, generalHeadroom, pickAccount } from '../src/picker';
+import { bindingGauge, effectiveHeadroom, gaugeApplies, generalHeadroom, isStale, pickAccount } from '../src/picker';
 import { DEFAULT_CONFIG } from '../src/state';
 import type { Gauge, Snapshot } from '../src/types';
 
@@ -85,5 +85,11 @@ describe('pickAccount', () => {
       undefined, DEFAULT_CONFIG, NOW,
     );
     expect(p.stale).toBe(true);
+  });
+  test('unparseable fetchedAt counts as stale', () => {
+    expect(isStale({ fetchedAt: 'garbage', source: 'poll', gauges: [] }, DEFAULT_CONFIG, NOW)).toBe(true);
+  });
+  test('throws a clear error on an empty candidate list', () => {
+    expect(() => pickAccount([], undefined, DEFAULT_CONFIG, NOW)).toThrow(/at least one/);
   });
 });
