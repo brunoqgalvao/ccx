@@ -51,7 +51,7 @@ async function otherClaudeRunning(): Promise<boolean> {
 
 async function askYesNo(question: string): Promise<boolean> {
   if (!process.stdin.isTTY) return false;
-  process.stdout.write(`${question} [Y/n] `);
+  process.stderr.write(`${question} [Y/n] `); // stdout may be redirected; the prompt must stay visible
   for await (const line of console) return !/^n/i.test(line.trim());
   return false;
 }
@@ -77,7 +77,11 @@ export async function runLaunch(d: Deps, claudeArgs: string[]): Promise<number> 
         console.error(`ccx: ${d.state.activeAccount} ${gauge.kind} at ${Math.round(gauge.percent)}% (${gauge.severity})`);
       }
     }
-    console.error(`ccx: using ${d.state.activeAccount} — ${pick.reason}`);
+    if (d.state.activeAccount === pick.name) {
+      console.error(`ccx: using ${pick.name} — ${pick.reason}`);
+    } else {
+      console.error(`ccx: using ${d.state.activeAccount} (picker preferred ${pick.name}: ${pick.reason})`);
+    }
   }
 
   const exitCode = await spawnClaude(claudeArgs);
@@ -103,6 +107,10 @@ async function offerFailover(d: Deps, usedName: string, launchModel: string | un
       console.error(`ccx: limit hit on ${usedName}; ${action.reason}. Resets ${new Date(action.resetsAt).toLocaleString()}.`);
       return;
     case 'switch': {
+      if (!process.stdin.isTTY) {
+        console.error(`ccx: limit hit on ${usedName}; ${action.reason} — run \`ccx swap ${action.to} -c\` to resume there`);
+        return;
+      }
       if (await askYesNo(`ccx: limit hit on ${usedName}. ${action.reason}. Swap and resume the conversation?`)) {
         if (await otherClaudeRunning()) { console.error('ccx: another claude session is running — not swapping (spec §4 guard). Use `ccx swap --force -c` after it exits.'); return; }
         const r = await activate(d, action.to);
@@ -112,6 +120,10 @@ async function offerFailover(d: Deps, usedName: string, launchModel: string | un
       return;
     }
     case 'downgrade': {
+      if (!process.stdin.isTTY) {
+        console.error(`ccx: ${action.reason} — \`ccx swap ${action.on}\` then \`claude --continue --model ${d.cfg.downgradeModel}\``);
+        return;
+      }
       const question = `ccx: ${action.reason}. Resume on ${action.on} with --model ${d.cfg.downgradeModel}? (prompt cache is lost either way)`;
       if (await askYesNo(question)) {
         if (action.on !== d.state.activeAccount) {
