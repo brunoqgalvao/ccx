@@ -137,6 +137,8 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 | Live slot changed out-of-band (foreign login, onwatch refresh) | `resolveOwner()`: hash short-circuit misses → profile endpoint → uuid match. Unknown uuid → prompt `ccx import`; never blind-writes a vault entry. |
 | Offline (or 401) during sync-back | Ownership unresolvable → defer: set `sync_pending`, retry on next ccx invocation. No guessing. |
 | `state.json` corrupt or missing | Rebuild: enumerate `ccx-vault-*` Keychain entries, re-fetch uuid/email via profile endpoint, re-identify the live slot's owner, fresh usage polls. Only losses: notifier throttle history and snapshot cache. |
+| Credential blob outgrows `security -i`'s 4096-byte line buffer | `write()` refuses up front (oversized lines split and execute a truncated, item-destroying write — live-verified); `ccx doctor` reports blob-size headroom. Current real blob ≈ 1.9 KB escaped. |
+| Blob contains non-printable/non-ASCII (foreign writer) | `security` returns it hex-mangled on read → token parse fails → treated as unresolved (never propagated); ccx's own writes reject non-ASCII up front. |
 | Another claude session running during swap | Warn + require `--force`. |
 | Stale snapshots at pick time | Poll first; on failure pick with stale data, visibly marked. |
 
