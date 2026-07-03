@@ -43,7 +43,7 @@ export function saveState(state: State): void {
   const dir = ccxDir();
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `.state-${process.pid}.tmp`);
-  writeFileSync(tmp, JSON.stringify(state, null, 2));
+  writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, join(dir, 'state.json'));
 }

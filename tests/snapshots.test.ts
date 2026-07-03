@@ -41,6 +41,14 @@ describe('parseStatusline', () => {
   test('returns no gauges when rate_limits is absent', () => {
     expect(parseStatusline({ model: { id: 'x' } }, DEFAULT_CONFIG).gauges).toHaveLength(0);
   });
+  test('malformed resets_at does not throw (falls back to epoch)', () => {
+    const { gauges } = parseStatusline(
+      { rate_limits: { five_hour: { used_percentage: 10, resets_at: 'soon' } } },
+      DEFAULT_CONFIG,
+    );
+    expect(gauges).toHaveLength(1);
+    expect(gauges[0].resetsAt).toBe(new Date(0).toISOString());
+  });
 });
 
 describe('mergeStatusline', () => {

@@ -33,7 +33,7 @@ export function parseStatusline(body: unknown, cfg: Config): { model?: string; g
       kind,
       percent: entry.used_percentage,
       severity: deriveSeverity(entry.used_percentage, cfg),
-      resetsAt: new Date((entry.resets_at ?? 0) * 1000).toISOString(),
+      resetsAt: new Date(typeof entry.resets_at === 'number' ? entry.resets_at * 1000 : 0).toISOString(),
       scopeModel: null,
       isActive: entry.used_percentage >= 100,
     });
