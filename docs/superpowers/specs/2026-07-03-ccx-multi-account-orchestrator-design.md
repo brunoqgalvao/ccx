@@ -24,17 +24,18 @@ Bruno runs Claude Code with two Anthropic subscription accounts (personal + work
 - No mid-session hot-swap: prompt cache is account-scoped and model-scoped, so in-flight switching buys nothing over exit-swap-resume. Accounts are interchangeable quota pools (user decision) — no project→account affinity rules.
 - No usage *history* database, projections, or burn-rate analytics — onwatch (already installed) does that. ccx keeps only the latest snapshot per account.
 - No support for claude.ai web/desktop sessions — Claude Code CLI only.
-- No N>2 accounts in the data model design... it supports N accounts naturally, but UX is designed and tested for 2.
+- The data model is N-account-generic, but UX and testing target exactly two accounts.
 
 ## Verified Mechanisms (facts this design relies on)
 
 All verified live on this machine on 2026-07-03:
 
-1. **Live credential slot.** Claude Code on macOS stores OAuth credentials as JSON in the Keychain generic password: service `Claude Code-credentials`, account `<username>`. Shape: `{"claudeAiOauth": {"accessToken", "refreshToken", "expiresAt", ...}}`. Claude Code reads it at startup and writes back rotated tokens.
+1. **Live credential slot.** Claude Code on macOS stores OAuth credentials as JSON in the Keychain generic password: service `Claude Code-credentials`, account `<username>`. Shape: `{"claudeAiOauth": {accessToken, refreshToken, expiresAt, scopes, subscriptionType, rateLimitTier}, "mcpOAuth": {...}}`. There is **no account identifier** in this JSON. Claude Code reads it at startup and writes back rotated tokens. The blob also carries MCP server OAuth tokens (`mcpOAuth`), so ccx must always copy it verbatim.
 2. **Usage endpoint.** `GET https://api.anthropic.com/api/oauth/usage` with headers `Authorization: Bearer <accessToken>`, `anthropic-beta: oauth-2025-04-20`, `User-Agent: claude-code/<version>` returns a `limits[]` array: `{kind: session|weekly_all|weekly_scoped, percent, severity: normal|warning|critical, resets_at, scope: {model: {display_name}}, is_active}`. The Fable cap appears as `weekly_scoped` with `scope.model.display_name == "Fable"`. Unofficial endpoint; aggressively rate-limited (~5 req/token; ~1 req/min without the User-Agent header).
 3. **Statusline feed.** Claude Code invokes the configured `statusLine.command` with JSON on stdin that includes a `rate_limits` object (same source as `/usage`) — free real-time limit data for the *active* account while a session runs. Bruno's current statusline chain: tee to `~/.onwatch/data/anthropic-statusline.json` → `bun x ccusage statusline`.
 4. **Token refresh.** `POST https://console.anthropic.com/v1/oauth/token` with Claude Code's public OAuth client ID (`9d1c250a-e61b-44d9-88ed-5944d1962f5e`) and the refresh token rotates the token pair (mechanism proven by onwatch, which writes results back to the Keychain). `invalid_grant` means the refresh token is dead → account needs interactive re-login.
-5. **No native alternative.** Claude Code has no profiles, no non-interactive `/usage`, no auth fallback (verified against docs + GitHub issues, mid-2026).
+5. **Profile endpoint.** `GET https://api.anthropic.com/api/oauth/profile` (same headers as the usage endpoint) returns `{account: {uuid, email, ...}, organization: {uuid, rate_limit_tier, ...}}`. `account.uuid` is the stable account identifier used for vault ownership resolution.
+6. **No native alternative.** Claude Code has no profiles, no non-interactive `/usage`, no auth fallback (verified against docs + GitHub issues, mid-2026).
 
 ## Architecture
 
@@ -58,13 +59,15 @@ Single TypeScript CLI on Bun (Bruno's ecosystem; fast enough startup for statusl
 
 **Purpose:** own both accounts' OAuth credential sets; control which one occupies the live slot.
 
-- Vault entries: Keychain generic passwords, service `ccx-vault-<name>` (`personal`, `work`), value = the exact JSON Claude Code stores. Tokens never touch disk.
-- `state.json` records `active_account` plus, per account, the SHA-256 of its current refresh token — used to identify which account owns the live slot before any write (guards against clobbering after out-of-band logins).
+- Vault entries: Keychain generic passwords, service `ccx-vault-<name>` (`personal`, `work`), value = the exact JSON blob Claude Code stores, copied verbatim (including `mcpOAuth` — each account keeps its own MCP logins). Tokens never touch disk.
+- **Ownership resolution — who owns the live slot?** The credential JSON has no account identifier and both tokens rotate routinely (Claude Code during sessions, ccx's own parked refresh, onwatch out-of-band), so token comparison cannot be the source of truth. Instead:
+  - `state.json` records, per account: `account_uuid` + `email` (captured at `import` via the profile endpoint, mechanism #5) and the SHA-256 of the refresh token as last written by ccx.
+  - `resolveOwner()`: if the live slot's refresh-token hash matches a vault entry's recorded hash, that entry owns it (cheap short-circuit — nothing rotated since ccx last wrote). On mismatch, call the profile endpoint with the live slot's access token and match `account.uuid` against state. Unknown uuid → foreign login → prompt `ccx import`; profile call fails (offline/401) → **defer**: set `sync_pending` in state and retry on the next ccx invocation rather than guessing.
 - **Operations:**
-  - `activate(name)`: sync-back live slot → its owning vault entry (matched by token hash), then copy vault entry `<name>` → live slot, update state.
-  - `syncBack()`: after a Claude Code session exits, copy live slot → owning vault entry (captures tokens Claude Code rotated). Runs on launcher exit and on `ccx sync`.
-  - `refreshParked(name)`: when the parked account's access token is expired/expiring (or usage poll gets 401), refresh directly against the token endpoint (mechanism #4) and update the vault entry. On `invalid_grant`: mark account `needs-login` in state, notify, stop polling it. Direct refresh is used because no non-interactive CLI path exists to refresh a *parked* account (Claude Code only refreshes the live slot, and running a throwaway turn would burn quota).
-  - `import(name)`: capture the *current* live slot into vault entry `<name>` (used during setup: log in to account A normally, `ccx import personal`, log in to B, `ccx import work`).
+  - `activate(name)`: `syncBack()`, then copy vault entry `<name>` → live slot, update state (active account + new hashes).
+  - `syncBack()`: after a Claude Code session exits, `resolveOwner()` then copy live slot → owning vault entry (captures tokens Claude Code rotated). Runs on launcher exit and on `ccx sync`.
+  - `refreshParked(name)`: when the parked account's access token is expired/expiring (or usage poll gets 401), refresh directly against the token endpoint (mechanism #4) and update the vault entry + hash. On `invalid_grant`: mark account `needs-login` in state, notify, stop polling it. Direct refresh is used because no non-interactive CLI path exists to refresh a *parked* account (Claude Code only refreshes the live slot, and running a throwaway turn would burn quota).
+  - `import(name)`: capture the *current* live slot into vault entry `<name>`, fetching `account.uuid`/`email` via the profile endpoint (used during setup: log in to account A normally, `ccx import personal`, log in to B, `ccx import work`).
 - **Recovery path** if direct refresh ever breaks (endpoint change): `ccx swap` makes the account live; Claude Code refreshes it natively on next launch.
 
 ### 2. Usage Service
@@ -72,7 +75,8 @@ Single TypeScript CLI on Bun (Bruno's ecosystem; fast enough startup for statusl
 **Purpose:** maintain a fresh snapshot of all gauges for both accounts in `state.json`.
 
 - **Active account (primary source — free, real-time):** `ccx statusline` receives Claude Code's statusline JSON on stdin, extracts `rate_limits`, writes the snapshot (atomic temp-file + rename), preserves the existing tee to onwatch's bridge file, and pipes through to the configured render command (default: `bun x ccusage statusline`), appending ccx's account segment to the rendered line.
-- **Parked account (and active fallback):** on-demand poll of the usage endpoint (mechanism #2) with the required headers. Polled lazily — when `ccx` launches, on `ccx status`, and by the notifier timer — never more than once per `poll_min_interval` (default 300s, per account; last-poll timestamp in state). On 429: respect `retry-after`, exponential backoff, serve stale snapshot marked with its age. On 401: trigger `refreshParked`, retry once.
+- **Parked account (and active fallback):** on-demand poll of the usage endpoint (mechanism #2) with the required headers. Polled lazily — when `ccx` launches, on `ccx status`, and by the notifier check — never more than once per `poll_min_interval` (default 300s, per account; last-poll timestamp in state). On 429: respect `retry-after`, exponential backoff, serve stale snapshot marked with its age. On 401: trigger `refreshParked`, retry once.
+- **onwatch coexistence:** onwatch shares the endpoint's per-token budget (~5 req/token). It prefers the statusline bridge file and only falls back to API polling, but 429s must be treated as *expected* (stale-serving, not errors). If they become chronic, `ccx doctor` suggests disabling onwatch's Anthropic API polling.
 - Snapshot shape (per account): `{fetched_at, source: statusline|poll, gauges: [{kind, percent, severity, resets_at, scope_model, is_active}]}`.
 - **Degraded mode:** if the endpoint breaks entirely, active-account data still flows via statusline; picking falls back to "prefer account not marked limited; on hard limit just swap" — predictive picking is disabled, orchestration still works.
 
@@ -80,7 +84,7 @@ Single TypeScript CLI on Bun (Bruno's ecosystem; fast enough startup for statusl
 
 **Purpose:** decide which account a new session should use.
 
-- `effectiveHeadroom(account, model)` = min of `100 − percent` over applicable gauges: `session` and `weekly_all` always; `weekly_scoped` only when its `scope_model` matches the launch model family (e.g., Fable). Launch model comes from `--model` passthrough arg, else `model` in `~/.claude/settings.json` (currently `claude-fable-5[1m]` → Fable).
+- `effectiveHeadroom(account, model)` = min of `100 − percent` over applicable gauges: `session` and `weekly_all` always; `weekly_scoped` only when it applies to the target model. **Matching rule:** a scoped gauge applies when its lowercased `scope.model.display_name` is a substring of the lowercased target model string (`"fable"` ∈ `"claude-fable-5[1m]"`). Target model comes from the `--model` passthrough arg, else `model` in `~/.claude/settings.json`; if neither is determinable, include **all** scoped gauges (conservative: never overstates headroom).
 - Pick: highest effective headroom; tiebreak (within `tiebreak_margin`, default 5 points): the account whose *binding* gauge resets sooner. Stale snapshots (> `stale_after`, default 30 min) trigger a poll before picking; if polling fails, pick with stale data and say so.
 - Pure function over snapshots → trivially unit-testable.
 
@@ -89,17 +93,17 @@ Single TypeScript CLI on Bun (Bruno's ecosystem; fast enough startup for statusl
 **Purpose:** the `ccx` entry point wrapping `claude`.
 
 - `ccx [claude args...]`: refresh snapshots → pick account → `activate` if different from current → warn if any gauge of the chosen account is `warning`+ → spawn `claude` with passthrough args → on exit, `syncBack()` → run failover assessment.
-- **Failover assessment (after claude exits):** if the just-used account's binding gauge for the session's model is `critical`/`is_active` (limit hit), and `resets_at − now > switch_min_reset_wait` (default 30 min — the cache-aware rule: if the reset is near, waiting is cheaper than re-reading the whole context uncached), and the other account has headroom:
+- **Failover assessment (after claude exits):** the session's model is taken from the last statusline snapshot (which tracks mid-session `/model` switches), falling back to the launch model. If the just-used account's binding gauge for that model is `critical`/`is_active` (limit hit), and `resets_at − now > switch_min_reset_wait` (default 30 min — the cache-aware rule: if the reset is near, waiting is cheaper than re-reading the whole context uncached), and the other account has headroom:
   - other account has Fable headroom → offer: `Resume on <other>? [Y/n]` → `activate(other)` + `claude --continue`.
   - both accounts' Fable pools topped but general quota remains → offer resume on the better account with a model downgrade (`claude --continue --model opus`), burning the underused general pool.
   - otherwise → print soonest reset time across accounts and exit.
-- Non-interactive mode (`ccx -p ...`): same logic but auto-applies the top option instead of prompting (opt-out flag `--no-failover`).
+- Non-interactive mode (`ccx -p ...`): auto-applies **account switching only** (opt-out: `--no-failover`). Model downgrade is never automatic — a headless pipeline silently producing weaker-model output is worse than failing loudly — unless explicitly enabled with `--allow-downgrade`.
 - **Concurrency guard:** the live slot is global — one active account for all sessions. Before `activate`, detect other running `claude` processes (pgrep); if found, warn and require `--force` (a running session will later sync-back *its* account's rotated tokens; the token-hash ownership check in the Vault makes that safe, but two accounts can't be live simultaneously).
 
 ### 5. Statusline & Notifier
 
 - **Statusline segment** (appended to existing render): compact both-account view, e.g. `⚡P 5h 23%·wk 44%·F 75%! │ W 5h 4%·wk 12%·F 30%` (active account marked, `!` = warning+, `✗` = limit active, `?` = stale data). Exact glyphs are an implementation detail.
-- **Notifier:** `ccx notify` compares the previous snapshot's severities to the current one and emits a macOS notification (`osascript`/`terminal-notifier`) on any transition upward, per account/gauge, throttled to once per gauge per hour. Scheduling: invoked opportunistically from `ccx statusline` runs (which fire continuously during sessions — checks parked account at most every `poll_min_interval`); no daemon/launchd in MVP.
+- **Notifier:** an internal step of `ccx statusline` and `ccx status` (not a subcommand). It compares the previous snapshot's severities to the current one and emits a macOS notification (`osascript`/`terminal-notifier`) on any transition upward, per account/gauge, throttled to once per gauge per hour. Statusline runs fire continuously during sessions, giving quasi-realtime checks (parked account polled at most every `poll_min_interval`); no daemon/launchd in MVP.
 
 ## CLI Surface
 
@@ -119,7 +123,7 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 ## Configuration & State
 
 - `~/.ccx/config.json`: account names, `switch_min_reset_wait` (30 min), `poll_min_interval` (300 s), `stale_after` (30 min), `tiebreak_margin` (5), statusline passthrough command, `claude-code` User-Agent version string for the poller.
-- `~/.ccx/state.json`: active account, per-account snapshot + last-poll timestamp + refresh-token hash + `needs-login` flag, notifier's last-seen severities. **No secrets in either file** (mode 0600 regardless).
+- `~/.ccx/state.json`: active account, `sync_pending` flag, per-account `{account_uuid, email, snapshot, last_poll, refresh_token_hash, needs_login}`, notifier's last-seen severities. **No secrets in either file** (mode 0600 regardless). Disposable: the Keychain vault entries are the source of truth — see failure table.
 
 ## Failure Modes
 
@@ -130,7 +134,9 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 | `invalid_grant` on parked refresh | Same: `needs-login`, notify once, stop polling that account. |
 | Keychain access denied | Clear error naming the item; `ccx doctor` verifies read/write on both vault entries and the live slot. |
 | Endpoint 429 | Respect `retry-after`, backoff, serve stale-marked snapshot. |
-| Live slot rotated by an out-of-band login | Token-hash ownership check prevents wrong-entry sync-back; unrecognized slot → prompt `ccx import`. |
+| Live slot changed out-of-band (foreign login, onwatch refresh) | `resolveOwner()`: hash short-circuit misses → profile endpoint → uuid match. Unknown uuid → prompt `ccx import`; never blind-writes a vault entry. |
+| Offline (or 401) during sync-back | Ownership unresolvable → defer: set `sync_pending`, retry on next ccx invocation. No guessing. |
+| `state.json` corrupt or missing | Rebuild: enumerate `ccx-vault-*` Keychain entries, re-fetch uuid/email via profile endpoint, re-identify the live slot's owner, fresh usage polls. Only losses: notifier throttle history and snapshot cache. |
 | Another claude session running during swap | Warn + require `--force`. |
 | Stale snapshots at pick time | Poll first; on failure pick with stale data, visibly marked. |
 
@@ -141,8 +147,8 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 
 ## Testing Strategy
 
-- **Unit (pure):** Picker (headroom math incl. Fable-scoped gauge, tiebreaks, stale handling), failover policy (reset-wait threshold, account-vs-downgrade ordering), snapshot parsing (endpoint + statusline shapes), severity-transition detection.
-- **Integration (mock boundary):** Vault against a fake `security` shim (activate/sync-back/ownership checks); Usage Service against a stubbed HTTP server (200/401/429/network-fail paths).
+- **Unit (pure):** Picker (headroom math incl. scoped-gauge matching rule and unknown-model conservatism, tiebreaks, stale handling), failover policy (reset-wait threshold, account-vs-downgrade ordering, headless rules), snapshot parsing (endpoint + statusline shapes), severity-transition detection.
+- **Integration (mock boundary):** Vault against a fake `security` shim + stubbed profile endpoint — ownership resolution paths (hash hit, hash miss → uuid match, unknown uuid, offline defer/`sync_pending` replay); Usage Service against a stubbed HTTP server (200/401/429/network-fail paths).
 - **Manual E2E checklist (real accounts, run once before adopting):** import both accounts → `ccx status` shows correct live gauges for both → launch lands on higher-headroom account → `ccx swap -c` resumes a real conversation → sync-back preserves rotated tokens after a session (verify with `ccx doctor`).
 
 ## Milestones
