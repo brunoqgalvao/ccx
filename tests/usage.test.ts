@@ -1,0 +1,112 @@
+import { describe, expect, test } from 'bun:test';
+import { sha256hex } from '../src/creds';
+import { LIVE_SERVICE, vaultService } from '../src/keychain';
+import usageFixture from '../fixtures/usage-response.json';
+import { parseUsageResponse } from '../src/snapshots';
+import { pollAccount, refreshAllSnapshots } from '../src/usage';
+import { blob, fakeApi, fakeDeps, fakeKeychain } from './fakes';
+
+const NOW = new Date('2026-07-03T18:00:00Z');
+const GAUGES = () => parseUsageResponse(usageFixture, NOW);
+const okUsage = () => ({ ok: true as const, gauges: GAUGES() });
+
+async function twoAccountDeps() {
+  const kc = fakeKeychain({
+    [LIVE_SERVICE]: blob('at-p', 'rt-p'),
+    [vaultService('personal')]: blob('at-p', 'rt-p'),
+    [vaultService('work')]: blob('at-w', 'rt-w'),
+  });
+  const d = fakeDeps({ kc });
+  d.state.activeAccount = 'personal';
+  d.state.accounts.personal = { accountUuid: 'uuid-p', email: 'p@x', refreshTokenHash: await sha256hex('rt-p') };
+  d.state.accounts.work = { accountUuid: 'uuid-w', email: 'w@x', refreshTokenHash: await sha256hex('rt-w') };
+  return { d, kc };
+}
+
+describe('pollAccount', () => {
+  test('active account polls with the LIVE slot token', async () => {
+    const { d } = await twoAccountDeps();
+    const api = fakeApi({ usage: okUsage });
+    d.api = api;
+    await pollAccount(d, 'personal');
+    expect(api.calls).toContain('usage:at-p');
+    expect(d.state.accounts.personal.snapshot?.source).toBe('poll');
+    expect(d.state.accounts.personal.snapshot?.gauges).toHaveLength(3);
+  });
+  test('parked account polls with its VAULT token', async () => {
+    const { d } = await twoAccountDeps();
+    const api = fakeApi({ usage: okUsage });
+    d.api = api;
+    await pollAccount(d, 'work');
+    expect(api.calls).toContain('usage:at-w');
+  });
+  test('min interval suppresses re-poll; force bypasses it', async () => {
+    const { d } = await twoAccountDeps();
+    const api = fakeApi({ usage: okUsage });
+    d.api = api;
+    await pollAccount(d, 'work');
+    await pollAccount(d, 'work');
+    expect(api.calls.filter((c) => c.startsWith('usage:')).length).toBe(1);
+    await pollAccount(d, 'work', { force: true });
+    expect(api.calls.filter((c) => c.startsWith('usage:')).length).toBe(2);
+  });
+  test('401 on parked poll triggers refreshParked and one retry', async () => {
+    const { d } = await twoAccountDeps();
+    d.api = fakeApi({
+      usage: (t) => (t === 'at-w2' ? okUsage() : { ok: false, status: 401 }),
+      refresh: () => ({ ok: true, tokens: { accessToken: 'at-w2', refreshToken: 'rt-w2', expiresAt: 9_999_999_999_999 } }),
+    });
+    await pollAccount(d, 'work');
+    expect(d.state.accounts.work.snapshot?.gauges).toHaveLength(3);
+  });
+  test('expired parked token refreshes proactively before polling', async () => {
+    const { d, kc } = await twoAccountDeps();
+    kc.store.set(vaultService('work'), blob('at-w', 'rt-w', 1)); // long expired
+    const api = fakeApi({
+      usage: (t) => (t === 'at-w2' ? okUsage() : { ok: false, status: 401 }),
+      refresh: () => ({ ok: true, tokens: { accessToken: 'at-w2', refreshToken: 'rt-w2', expiresAt: 9_999_999_999_999 } }),
+    });
+    d.api = api;
+    await pollAccount(d, 'work');
+    expect(api.calls[0]).toBe('refresh:rt-w');
+    expect(d.state.accounts.work.snapshot?.gauges).toHaveLength(3);
+  });
+  test('429 keeps the stale snapshot and sets lastPoll (backoff via min interval)', async () => {
+    const { d } = await twoAccountDeps();
+    const old = { fetchedAt: '2026-07-03T12:00:00Z', source: 'poll' as const, gauges: GAUGES() };
+    d.state.accounts.work.snapshot = old;
+    d.api = fakeApi({ usage: () => ({ ok: false, status: 429 }) });
+    await pollAccount(d, 'work');
+    expect(d.state.accounts.work.snapshot).toBe(old);
+    expect(d.state.accounts.work.lastPoll).toBe(NOW.toISOString());
+  });
+  test('failed proactive refresh backs off without polling with the dead token', async () => {
+    const { d, kc } = await twoAccountDeps();
+    kc.store.set(vaultService('work'), blob('at-w', 'rt-w', 1)); // long expired
+    const api = fakeApi({ refresh: () => ({ ok: false, invalidGrant: true }) });
+    d.api = api;
+    await pollAccount(d, 'work');
+    expect(api.calls.filter((c) => c.startsWith('usage:'))).toHaveLength(0);
+    expect((d as any).notifications).toHaveLength(1); // exactly one needs-login notification
+    expect(d.state.accounts.work.lastPoll).toBe(NOW.toISOString()); // backoff pinned even when refresh fails
+  });
+  test('needsLogin accounts are skipped', async () => {
+    const { d } = await twoAccountDeps();
+    d.state.accounts.work.needsLogin = true;
+    const api = fakeApi({ usage: okUsage });
+    d.api = api;
+    await pollAccount(d, 'work');
+    expect(api.calls).toHaveLength(0);
+  });
+});
+
+describe('refreshAllSnapshots', () => {
+  test('polls every account', async () => {
+    const { d } = await twoAccountDeps();
+    const api = fakeApi({ usage: okUsage });
+    d.api = api;
+    await refreshAllSnapshots(d);
+    expect(api.calls).toContain('usage:at-p');
+    expect(api.calls).toContain('usage:at-w');
+  });
+});
