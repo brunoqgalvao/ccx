@@ -88,6 +88,7 @@ export async function runStatusline(d: Deps): Promise<void> {
           if (name !== d.state.activeAccount) await pollAccount(d, name);
         }
       })();
+      pollPhase.catch(() => {}); // an abandoned phase's late rejection must never kill the render
       await Promise.race([pollPhase, new Promise((resolve) => setTimeout(resolve, POLL_BUDGET_MS))]);
       checkAndNotify(d);
     } catch {

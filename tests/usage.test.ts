@@ -101,12 +101,18 @@ describe('pollAccount', () => {
 });
 
 describe('hardened-vault interplay', () => {
-  test('lastPoll is pinned before any network call (concurrent-invocation dedup)', async () => {
-    const { d } = await twoAccountDeps();
-    let lastPollAtFetchTime: string | undefined;
-    d.api = fakeApi({ usage: () => { lastPollAtFetchTime = d.state.accounts.work.lastPoll; return okUsage(); } });
+  test('lastPoll is PERSISTED before any keychain or network I/O (concurrent-invocation dedup)', async () => {
+    const { d, kc } = await twoAccountDeps();
+    const events: string[] = [];
+    d.saveState = () => { events.push('save'); };
+    d.kc = {
+      async read(s: string) { events.push('kc:read'); return kc.read(s); },
+      write: (s: string, v: string) => kc.write(s, v),
+      remove: (s: string) => kc.remove(s),
+    };
+    d.api = fakeApi({ usage: () => { events.push('api:usage'); return okUsage(); } });
     await pollAccount(d, 'work');
-    expect(lastPollAtFetchTime).toBe(NOW.toISOString());
+    expect(events[0]).toBe('save'); // the backoff hits disk before any I/O a rival could race
   });
   test('active-account poll falls back to the vault entry when the live slot holds someone else', async () => {
     const { d, kc } = await twoAccountDeps();
