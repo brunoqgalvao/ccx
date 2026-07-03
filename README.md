@@ -77,10 +77,13 @@ from `src/state.ts`'s `DEFAULT_CONFIG`):
 
 `~/.ccx/state.json` is ccx's own runtime state (active account, per-account
 snapshots, `sync_pending`, notifier throttle history) — no secrets, mode
-`0600`, and disposable: the Keychain vault entries are the source of truth.
-If it's corrupt or missing, ccx rebuilds it from the `ccx-vault-*` Keychain
-entries on next use (see the spec's Failure Modes table); the only losses
-are notifier throttle history and the cached snapshot.
+`0600`. If it's corrupt or missing, ccx falls back to an empty state and
+**fails safe**: your token pairs stay untouched in the `ccx-vault-*`
+Keychain entries (guards refuse to overwrite anything they can't verify),
+but ccx no longer knows your account names. Recovery is manual: `ccx import
+<name>` re-registers the account that's currently logged in, and the other
+account needs a `claude` → `/login` → `ccx import <other> --force` round
+trip. There is no automatic Keychain-enumeration rebuild in the MVP.
 
 ## Statusline wiring
 
@@ -125,13 +128,15 @@ the soonest reset time and exits.
 
 ## Honest test-coverage note
 
-The failover *offer* path (the `[Y/n]` prompt after `claude` exits on a hard
-limit, and the headless auto-switch logic in `runLaunch`/`offerFailover`) is
-covered by unit tests against fake snapshots and fake clocks
-(`src/failover.ts` + tests), but it has **not** been exercised end-to-end
-against a real rate limit — doing so requires actually burning a real
-account's quota. Treat it as unit-verified, not field-verified, until the
-first real limit hit confirms the prompt and resume behave as designed.
+The failover *decision policy* (`assessFailover` in `src/failover.ts`) is
+thoroughly unit-tested against fake snapshots and clocks. The *wiring around
+it* — `runLaunch`, `offerFailover`'s `[Y/n]` prompt, `runSwap`, and the
+`--continue` respawn — is an I/O shell with **no unit tests**; it is
+verified by inspection and by the First-run checklist below. And nothing has
+been exercised end-to-end against a real rate limit — that requires actually
+burning a real account's quota. Treat the policy as unit-verified and the
+prompt/resume plumbing as field-unverified until the first real limit hit
+confirms it. (Headless auto-failover does not exist yet — it's Milestone 3.)
 
 ## Debugging note
 

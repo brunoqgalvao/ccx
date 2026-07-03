@@ -132,11 +132,11 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 | Usage endpoint changes/breaks | Degraded mode: statusline-only data, no predictive picking; swap-on-limit still works. `ccx doctor` flags it. |
 | Direct token refresh breaks | Parked account marked `needs-login`; recovery via `ccx swap` (native refresh) or interactive `/login` + `ccx import`. |
 | `invalid_grant` on parked refresh | Same: `needs-login`, notify once, stop polling that account. |
-| Keychain access denied | Clear error naming the item; `ccx doctor` verifies read/write on both vault entries and the live slot. |
+| Keychain access denied | Clear error naming the item; `ccx doctor` proves write access via a dedicated self-test item and read access on the real entries (it never writes to real credential items). |
 | Endpoint 429 | Serve stale-marked snapshot; `poll_min_interval` (300 s) acts as the backoff floor. |
 | Live slot changed out-of-band (foreign login, onwatch refresh) | `resolveOwner()`: hash short-circuit misses → profile endpoint → uuid match. Unknown uuid → prompt `ccx import`; never blind-writes a vault entry. |
 | Offline (or 401) during sync-back | Ownership unresolvable → defer: set `sync_pending`, retry on next ccx invocation. No guessing. |
-| `state.json` corrupt or missing | Rebuild: enumerate `ccx-vault-*` Keychain entries, re-fetch uuid/email via profile endpoint, re-identify the live slot's owner, fresh usage polls. Only losses: notifier throttle history and snapshot cache. |
+| `state.json` corrupt or missing | Fail safe with an empty state: vault Keychain entries stay untouched (unverifiable overwrites are refused), and recovery is manual — `ccx import` for the live account, `/login` + `ccx import --force` for the other. Automatic Keychain-enumeration rebuild is deferred (Milestone 3 candidate). |
 | Live slot mutated between ownership resolution and sync-back write (concurrent login/refresh) | `syncBack` writes the exact blob `resolveOwner` resolved from its single read — a concurrent writer can never contaminate another account's vault entry. |
 | Keychain write fails after a successful token refresh | Retry once; the fresh pair is preserved wherever it can be written (sync-back places the resolved blob in the vault), `sync_pending`/`needs-login` set as applicable, user notified. Vault functions return structured errors — raw exceptions never escape. |
 | `refreshParked` asked to refresh a pair that is actually live (stale `active_account`) | The live-slot token comparison — not state — is the ownership predicate; the refresh is refused before the pair is consumed. |
