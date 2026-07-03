@@ -100,6 +100,34 @@ describe('pollAccount', () => {
   });
 });
 
+describe('hardened-vault interplay', () => {
+  test('active-account poll falls back to the vault entry when the live slot holds someone else', async () => {
+    const { d, kc } = await twoAccountDeps();
+    kc.store.set(LIVE_SERVICE, blob('at-w', 'rt-w')); // out-of-band: work is REALLY live
+    const api = fakeApi({ usage: okUsage });
+    d.api = api; // ...but state still says personal is active
+    await pollAccount(d, 'personal');
+    expect(api.calls).toContain('usage:at-p');      // personal's own vault token
+    expect(api.calls).not.toContain('usage:at-w');  // never attributes work's gauges to personal
+  });
+  test('keychain read exceptions degrade to backoff instead of breaking the sweep', async () => {
+    const { d, kc } = await twoAccountDeps();
+    const api = fakeApi({ usage: okUsage });
+    d.api = api;
+    d.kc = {
+      async read(s: string) {
+        if (s === LIVE_SERVICE) throw new Error('keychain locked');
+        return kc.read(s);
+      },
+      write: (s: string, v: string) => kc.write(s, v),
+      remove: (s: string) => kc.remove(s),
+    };
+    await refreshAllSnapshots(d);
+    expect(d.state.accounts.personal.lastPoll).toBe(NOW.toISOString()); // backoff pinned, no throw
+    expect(api.calls).toContain('usage:at-w'); // the sweep still reached the parked account
+  });
+});
+
 describe('refreshAllSnapshots', () => {
   test('polls every account', async () => {
     const { d } = await twoAccountDeps();
