@@ -70,7 +70,7 @@ export function assessFailover(args: {
   // Dead end: no account can rescue. Report the SOONEST relief across all accounts (spec §4),
   // not just the used account's binding reset — the rival's gauge may free up much earlier.
   const reliefGauges = [
-    ...hits,
+    ...(lastHit ? [lastHit] : hits), // the used account's relief is its LAST hit reset, not the first
     ...targets
       .map((o) => bindingGauge(o.snapshot!, model))
       .filter((gauge): gauge is NonNullable<typeof gauge> => !!gauge),

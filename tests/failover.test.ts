@@ -92,6 +92,17 @@ describe('assessFailover', () => {
     });
     expect(r).toMatchObject({ action: 'wait', resetsAt: IN_10_MIN });
   });
+  test('dead-end relief on the used account is its LAST hit reset, not the first', () => {
+    const r = assessFailover({
+      used: { name: 'p', snapshot: snap([
+        g('session', 100, { isActive: true, resetsAt: IN_10_MIN }),
+        g('weekly_all', 100, { isActive: true, resetsAt: IN_3_H }),
+      ]) },
+      others: [],
+      model: MODEL, cfg: DEFAULT_CONFIG, now: NOW,
+    });
+    expect(r).toMatchObject({ action: 'wait', resetsAt: IN_3_H });
+  });
   test('needsLogin account is not a switch target', () => {
     const r = assessFailover({
       used: { name: 'p', snapshot: snap([g('session', 100, { isActive: true })]) },
