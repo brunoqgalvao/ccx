@@ -75,7 +75,7 @@ Single TypeScript CLI on Bun (Bruno's ecosystem; fast enough startup for statusl
 **Purpose:** maintain a fresh snapshot of all gauges for both accounts in `state.json`.
 
 - **Active account (primary source — free, real-time):** `ccx statusline` receives Claude Code's statusline JSON on stdin, extracts `rate_limits` + current model, **merges** them into the account's snapshot (statusline refreshes `session`/`weekly_all`/`model`; existing `weekly_scoped` from the last poll is preserved — see mechanism #3), writes state atomically (temp-file + rename), preserves the existing tee to onwatch's bridge file, and pipes through to the configured render command (default: `bun x ccusage statusline`), appending ccx's account segment to the rendered line.
-- **Parked account (and active fallback):** on-demand poll of the usage endpoint (mechanism #2) with the required headers. Polled lazily — when `ccx` launches, on `ccx status`, and by the notifier check — never more than once per `poll_min_interval` (default 300s, per account; last-poll timestamp in state). On 429: respect `retry-after`, exponential backoff, serve stale snapshot marked with its age. On 401: trigger `refreshParked`, retry once.
+- **Parked account (and active fallback):** on-demand poll of the usage endpoint (mechanism #2) with the required headers. Polled lazily — when `ccx` launches, on `ccx status`, and by the notifier check — never more than once per `poll_min_interval` (default 300s, per account; last-poll timestamp in state, set even on failure). On 429: serve the stale snapshot marked with its age; the `poll_min_interval` floor doubles as the backoff (typical `retry-after` values are far below 300 s, so parsing the header buys nothing). On 401: trigger `refreshParked`, retry once.
 - **onwatch coexistence:** onwatch shares the endpoint's per-token budget (~5 req/token). It prefers the statusline bridge file and only falls back to API polling, but 429s must be treated as *expected* (stale-serving, not errors). If they become chronic, `ccx doctor` suggests disabling onwatch's Anthropic API polling.
 - Snapshot shape (per account): `{fetched_at, source: statusline|poll, model?, gauges: [{kind, percent, severity, resets_at, scope_model, is_active}]}` — `model` (the session's current model, tracking mid-session `/model` switches) is present only for `statusline`-sourced snapshots and is what failover assessment reads.
 - **Degraded mode:** if the endpoint breaks entirely, active-account data still flows via statusline; picking falls back to "prefer account not marked limited; on hard limit just swap" — predictive picking is disabled, orchestration still works.
@@ -123,7 +123,7 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 ## Configuration & State
 
 - `~/.ccx/config.json`: account names, `switch_min_reset_wait` (30 min), `poll_min_interval` (300 s), `stale_after` (30 min), `tiebreak_margin` (5), derived-severity thresholds (`warning_pct` 75, `critical_pct` 95), statusline passthrough command + tee path, `claude-code` User-Agent version string for the poller.
-- `~/.ccx/state.json`: active account, `sync_pending` flag, per-account `{account_uuid, email, snapshot, last_poll, refresh_token_hash, needs_login}`, notifier state (last-seen severities + last-notified timestamps per gauge, for the hourly throttle). **No secrets in either file** (mode 0600 regardless). Disposable: the Keychain vault entries are the source of truth — see failure table.
+- `~/.ccx/state.json`: active account, `sync_pending` flag, per-account `{account_uuid, email, snapshot, last_poll, refresh_token_hash, needs_login}`, notifier state (last-seen severities + last-notified timestamps and severities per gauge, for the hourly throttle with escalation bypass). **No secrets in either file** (mode 0600 regardless). Disposable: the Keychain vault entries are the source of truth — see failure table.
 
 ## Failure Modes
 
@@ -133,7 +133,7 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 | Direct token refresh breaks | Parked account marked `needs-login`; recovery via `ccx swap` (native refresh) or interactive `/login` + `ccx import`. |
 | `invalid_grant` on parked refresh | Same: `needs-login`, notify once, stop polling that account. |
 | Keychain access denied | Clear error naming the item; `ccx doctor` verifies read/write on both vault entries and the live slot. |
-| Endpoint 429 | Respect `retry-after`, backoff, serve stale-marked snapshot. |
+| Endpoint 429 | Serve stale-marked snapshot; `poll_min_interval` (300 s) acts as the backoff floor. |
 | Live slot changed out-of-band (foreign login, onwatch refresh) | `resolveOwner()`: hash short-circuit misses → profile endpoint → uuid match. Unknown uuid → prompt `ccx import`; never blind-writes a vault entry. |
 | Offline (or 401) during sync-back | Ownership unresolvable → defer: set `sync_pending`, retry on next ccx invocation. No guessing. |
 | `state.json` corrupt or missing | Rebuild: enumerate `ccx-vault-*` Keychain entries, re-fetch uuid/email via profile endpoint, re-identify the live slot's owner, fresh usage polls. Only losses: notifier throttle history and snapshot cache. |
@@ -154,5 +154,5 @@ Optional alias: `alias cc="ccx --dangerously-skip-permissions"` (Bruno's current
 ## Milestones
 
 1. **MVP (usable day one):** Vault (import/activate/syncBack/refreshParked) + Usage Service polling + Picker + `ccx` launch + `ccx status` + `ccx swap -c` + `ccx doctor`. Manual swap on limit.
-2. **Assisted failover:** post-exit failover assessment with resume prompt; `ccx statusline` bridge (snapshot capture + passthrough + segment); notifier on severity transitions.
-3. **Polish:** headless auto-failover for `-p` mode, model-downgrade offer, config tuning, README.
+2. **Assisted failover:** post-exit failover assessment with resume prompt, including the interactive model-downgrade offer (it falls out of the same policy that must classify scoped-exhaustion anyway); `ccx statusline` bridge (snapshot capture + passthrough + segment); notifier on severity transitions; README.
+3. **Polish:** headless auto-failover for `-p` mode (`--allow-downgrade`), launchd notifier agent, config tuning.
