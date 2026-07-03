@@ -190,4 +190,26 @@ describe('adversarial: token-non-loss', () => {
     const { d } = await depsWithAccounts();
     expect((await refreshParked(d, 'ghost')).ok).toBe(false);
   });
+  test('activate aborts when the live slot changes between sync and install', async () => {
+    const { d, kc } = await depsWithAccounts();
+    // resolveOwner's read sees personal; the pre-install re-read sees an interloper
+    d.kc = mutatingReadKeychain(kc, LIVE_SERVICE, [blob('at-p', 'rt-p'), blob('at-p9', 'rt-p9')]);
+    const r = await activate(d, 'work');
+    expect(r.ok).toBe(false);
+    expect(kc.store.get(LIVE_SERVICE)).toBe(blob('at-p', 'rt-p')); // never clobbered by the install
+  });
+  test('failed live write-back still recovers the fresh pair and allows the swap (liveStale)', async () => {
+    const { d, kc } = await depsWithAccounts();
+    kc.store.set(LIVE_SERVICE, blob('expired', 'rt-p2'));
+    d.api = fakeApi({
+      profile: (t) => (t === 'fresh' ? { ok: true, uuid: 'uuid-p', email: 'p@x' } : { ok: false, status: 401 }),
+      refresh: () => ({ ok: true, tokens: { accessToken: 'fresh', refreshToken: 'rt-p3', expiresAt: 1 } }),
+    });
+    let failures = 2; // both writeWithRetry attempts on the live slot fail, then writes recover
+    d.kc = failingWriteKeychain(kc, (s) => s === LIVE_SERVICE && failures-- > 0);
+    const r = await activate(d, 'work');
+    expect(r.ok).toBe(true);
+    expect(kc.store.get(vaultService('personal'))).toBe(blob('fresh', 'rt-p3', 1)); // fresh pair preserved
+    expect(kc.store.get(LIVE_SERVICE)).toBe(blob('at-w', 'rt-w'));                  // swap completed
+  });
 });

@@ -3,7 +3,7 @@ import { parseTokens, patchTokens, sha256hex } from './creds';
 import { LIVE_SERVICE, vaultService } from './keychain';
 
 export type OwnerResult =
-  | { kind: 'owned'; name: string; blob: string } // blob = the exact bytes this resolution is ABOUT
+  | { kind: 'owned'; name: string; blob: string; liveStale?: true } // blob = the exact bytes this resolution is ABOUT
   | { kind: 'foreign'; uuid: string }
   | { kind: 'unresolved' }
   | { kind: 'empty' };
@@ -40,6 +40,7 @@ export async function resolveOwner(d: Deps): Promise<OwnerResult> {
     if (a.refreshTokenHash === hash) return { kind: 'owned', name, blob };
   }
 
+  let liveStale = false;
   let profile = await d.api.fetchProfile(tokens.accessToken);
   if (!profile.ok && profile.status === 401) {
     // live access token expired: refresh the live slot's own pair, then retry identity
@@ -49,10 +50,11 @@ export async function resolveOwner(d: Deps): Promise<OwnerResult> {
       tokens = refreshed.tokens;
       if (!(await writeWithRetry(d, LIVE_SERVICE, blob))) {
         // fresh pair now lives only in `blob` — keep resolving so syncBack can still
-        // place it in the owning vault entry; flag the live slot as stale
+        // place it in the owning vault entry; the live slot now holds a CONSUMED pair
+        liveStale = true;
         d.state.syncPending = true;
         d.saveState(d.state);
-        d.notify('ccx: keychain write failed', 'A refreshed token pair could not be written to the live slot. Fix Keychain access, then run `ccx sync`.');
+        d.notify('ccx: keychain write failed', 'A refreshed token pair could not be written to the live slot. The fresh tokens are preserved in the vault; log in with `claude` again to restore the live slot.');
       }
       profile = await d.api.fetchProfile(tokens.accessToken);
     }
@@ -60,12 +62,21 @@ export async function resolveOwner(d: Deps): Promise<OwnerResult> {
   if (!profile.ok || !profile.uuid) return { kind: 'unresolved' }; // empty uuid = API wobble, never an identity
 
   for (const [name, a] of Object.entries(d.state.accounts)) {
-    if (a.accountUuid === profile.uuid) return { kind: 'owned', name, blob };
+    if (a.accountUuid === profile.uuid) return { kind: 'owned', name, blob, ...(liveStale && { liveStale: true }) };
   }
   return { kind: 'foreign', uuid: profile.uuid };
 }
 
-export async function syncBack(d: Deps): Promise<{ ok: boolean; reason?: string }> {
+export interface SyncResult {
+  ok: boolean;
+  reason?: string;
+  /** exact live-slot bytes this sync resolved and captured (undefined when the slot was empty) */
+  observed?: string;
+  /** true when the live slot holds a pair WE consumed via refresh but could not overwrite */
+  liveStale?: boolean;
+}
+
+export async function syncBack(d: Deps): Promise<SyncResult> {
   const owner = await resolveOwner(d);
   if (owner.kind === 'empty') {
     d.state.syncPending = false;
@@ -92,9 +103,12 @@ export async function syncBack(d: Deps): Promise<{ ok: boolean; reason?: string 
   const tokens = parseTokens(owner.blob)!;
   d.state.accounts[owner.name].refreshTokenHash = await sha256hex(tokens.refreshToken);
   d.state.activeAccount = owner.name;
+  // Clearing syncPending even in the liveStale case is deliberate: the fresh pair was just
+  // captured to the vault. The stale LIVE slot is surfaced via `liveStale` (heals on the
+  // next `claude /login`); keeping the flag would wedge activate forever.
   d.state.syncPending = false;
   d.saveState(d.state);
-  return { ok: true };
+  return { ok: true, observed: owner.blob, liveStale: owner.liveStale === true };
 }
 
 export async function activate(d: Deps, name: string): Promise<{ ok: boolean; reason?: string }> {
@@ -106,6 +120,15 @@ export async function activate(d: Deps, name: string): Promise<{ ok: boolean; re
   try {
     const blob = await d.kc.read(vaultService(name));
     if (!blob) return { ok: false, reason: `no vault entry for "${name}" — run \`ccx import ${name}\`` };
+    // Shrink the install race to sub-millisecond: the live slot must still hold the exact
+    // bytes we just resolved. Exception: liveStale means the slot holds a pair WE already
+    // consumed (provably dead), which is safe — and correct — to overwrite.
+    if (sync.observed !== undefined && !sync.liveStale) {
+      const liveNow = await d.kc.read(LIVE_SERVICE);
+      if (liveNow !== sync.observed) {
+        return { ok: false, reason: 'live slot changed mid-swap (concurrent claude session?) — nothing was overwritten; run the swap again' };
+      }
+    }
     await d.kc.write(LIVE_SERVICE, blob);
     const tokens = parseTokens(blob);
     if (tokens && d.state.accounts[name]) {
