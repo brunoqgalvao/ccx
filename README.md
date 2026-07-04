@@ -15,10 +15,19 @@ manual swap, assisted failover offer, statusline bridge, notifier).
 Headless auto-failover for `-p` mode and a launchd notifier agent are an
 explicit follow-up, not implemented here.
 
+## Requirements
+
+- macOS (credentials live in the macOS Keychain; there is no Linux/Windows path)
+- [Bun](https://bun.sh) ≥ 1.0 (`curl -fsSL https://bun.sh/install | bash`)
+- [Claude Code](https://claude.com/claude-code) installed and on `PATH`
+- Two Anthropic subscription accounts you can `/login` to
+
 ## Install
 
 ```bash
-cd /Users/brunogalvao/claude-projects/ccx
+git clone https://github.com/brunoqgalvao/ccx.git
+cd ccx
+bun install
 bun link
 which ccx   # should resolve to $HOME/.bun/bin/ccx
 ```
