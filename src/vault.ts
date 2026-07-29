@@ -208,6 +208,39 @@ export async function importAccount(d: Deps, name: string, opts: { force?: boole
   return { ok: true };
 }
 
+export async function removeAccount(d: Deps, name: string): Promise<{ ok: boolean; reason?: string }> {
+  const account = d.state.accounts[name];
+  if (!account) return { ok: false, reason: `unknown account "${name}"` };
+  if (name === d.state.activeAccount) {
+    return { ok: false, reason: `"${name}" is the active account — \`ccx swap <other>\` first` };
+  }
+  // state.activeAccount is a cached opinion; the LIVE SLOT is the real "Claude Code owns
+  // this pair" predicate. Forgetting an account whose pair is live would orphan the live
+  // login (resolveOwner would report it foreign). An unreadable live slot doesn't block:
+  // deleting a parked vault entry can't harm whatever the live slot holds.
+  try {
+    const liveBlob = await d.kc.read(LIVE_SERVICE);
+    const liveTokens = liveBlob ? parseTokens(liveBlob) : null;
+    if (liveTokens && account.refreshTokenHash === (await sha256hex(liveTokens.refreshToken))) {
+      return { ok: false, reason: `"${name}" credentials are currently live — \`ccx swap <other>\` first` };
+    }
+  } catch {}
+  try {
+    await d.kc.remove(vaultService(name));
+  } catch (e) {
+    return { ok: false, reason: `keychain delete failed for "${name}": ${errText(e)}` };
+  }
+  delete d.state.accounts[name];
+  const prefix = `${name}:`;
+  const n = d.state.notifier;
+  for (const rec of [n.lastSeverity, n.lastNotified, n.lastNotifiedSeverity]) {
+    for (const key of Object.keys(rec)) if (key.startsWith(prefix)) delete rec[key];
+  }
+  delete d.state.expiryHintMutedUntil[name];
+  d.saveState(d.state);
+  return { ok: true };
+}
+
 export async function refreshParked(d: Deps, name: string): Promise<{ ok: boolean; reason?: string }> {
   const account = d.state.accounts[name];
   if (!account) return { ok: false, reason: `unknown account "${name}"` };

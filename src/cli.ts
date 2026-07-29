@@ -11,7 +11,7 @@ import { runStats } from './stats';
 import { runStatus } from './status';
 import { runStatusline } from './statusline';
 import { runDoctor } from './doctor';
-import { importAccount, syncBack } from './vault';
+import { importAccount, removeAccount, syncBack } from './vault';
 
 function makeDeps(): Deps {
   const cfg = loadConfig();
@@ -40,6 +40,8 @@ Usage:
   ccx warm                  start idle 5h windows with a tiny ping so resets land sooner
   ccx swap [name] [-c]      switch live account (-c: resume with claude --continue)
   ccx import <name> [--force]  capture the current claude login into the vault
+  ccx remove <name> [--force]  delete an account's vault credentials and forget its state
+                            (history/stats untouched; --force skips confirmation)
   ccx sync                  capture rotated live tokens into the vault
   ccx statusline            statusline bridge (wire into ~/.claude/settings.json)
   ccx doctor                self-checks
@@ -86,6 +88,25 @@ async function dispatch(d: Deps, argv: string[]): Promise<number> {
       if (!name || name.startsWith('-')) { console.error('usage: ccx import <name> [--force]'); return 1; }
       const r = await importAccount(d, name, { force: argv.includes('--force') });
       console.error(r.ok ? `ccx: imported "${name}" (${d.state.accounts[name].email})` : `ccx: ${r.reason}`);
+      return r.ok ? 0 : 1;
+    }
+    case 'remove': {
+      const name = argv[1];
+      if (!name || name.startsWith('-')) { console.error('usage: ccx remove <name> [--force]'); return 1; }
+      const acct = d.state.accounts[name];
+      // only prompt when removal could actually proceed; guaranteed refusals skip straight to the reason
+      if (acct && name !== d.state.activeAccount && !argv.includes('--force')) {
+        if (!process.stdin.isTTY) {
+          console.error('ccx: refusing to delete credentials without confirmation (non-TTY) — re-run with --force');
+          return 1;
+        }
+        process.stderr.write(`ccx: remove "${name}" (${acct.email}) and delete its vault credentials? [y/N] `);
+        let confirmed = false;
+        for await (const line of console) { confirmed = /^y(es)?$/i.test(line.trim()); break; }
+        if (!confirmed) { console.error('ccx: aborted'); return 1; }
+      }
+      const r = await removeAccount(d, name);
+      console.error(r.ok ? `ccx: removed "${name}" (history/stats kept)` : `ccx: ${r.reason}`);
       return r.ok ? 0 : 1;
     }
     case 'sync': {

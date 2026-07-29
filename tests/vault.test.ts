@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { sha256hex } from '../src/creds';
 import { LIVE_SERVICE, vaultService } from '../src/keychain';
-import { activate, importAccount, refreshParked, resolveOwner, syncBack } from '../src/vault';
+import { activate, importAccount, refreshParked, removeAccount, resolveOwner, syncBack } from '../src/vault';
 import { blob, fakeApi, fakeDeps, fakeKeychain, failingWriteKeychain, mutatingReadKeychain } from './fakes';
 
 async function depsWithAccounts() {
@@ -211,5 +211,79 @@ describe('adversarial: token-non-loss', () => {
     expect(r.ok).toBe(true);
     expect(kc.store.get(vaultService('personal'))).toBe(blob('fresh', 'rt-p3', 1)); // fresh pair preserved
     expect(kc.store.get(LIVE_SERVICE)).toBe(blob('at-w', 'rt-w'));                  // swap completed
+  });
+});
+
+describe('removeAccount', () => {
+  async function depsForRemove() {
+    const { d, kc } = await depsWithAccounts(); // active: personal; parked: work
+    d.state.notifier.lastSeverity = { 'work:session': 'warning', 'work:weekly_scoped:Fable': 'normal', 'workly:session': 'critical', 'personal:session': 'normal' };
+    d.state.notifier.lastNotified = { 'work:session': '2026-07-01T00:00:00Z' };
+    d.state.notifier.lastNotifiedSeverity = { 'work:session': 'warning' };
+    d.state.expiryHintMutedUntil = { work: '2026-08-01T00:00:00Z', personal: '2026-08-01T00:00:00Z' };
+    return { d, kc };
+  }
+
+  test('deletes vault entry, account state, notifier keys, and expiry mute', async () => {
+    const { d, kc } = await depsForRemove();
+    let saved = false;
+    d.saveState = () => { saved = true; };
+    expect(await removeAccount(d, 'work')).toEqual({ ok: true });
+    expect(kc.store.has(vaultService('work'))).toBe(false);
+    expect(d.state.accounts.work).toBeUndefined();
+    expect(Object.keys(d.state.notifier.lastSeverity).sort()).toEqual(['personal:session', 'workly:session']); // prefix match, not substring
+    expect(d.state.notifier.lastNotified).toEqual({});
+    expect(d.state.notifier.lastNotifiedSeverity).toEqual({});
+    expect(d.state.expiryHintMutedUntil).toEqual({ personal: '2026-08-01T00:00:00Z' });
+    expect(saved).toBe(true);
+  });
+
+  test('other accounts and the live slot are untouched', async () => {
+    const { d, kc } = await depsForRemove();
+    await removeAccount(d, 'work');
+    expect(kc.store.get(LIVE_SERVICE)).toBe(blob('at-p', 'rt-p'));
+    expect(kc.store.get(vaultService('personal'))).toBe(blob('at-p', 'rt-p'));
+    expect(d.state.accounts.personal).toBeDefined();
+    expect(d.state.activeAccount).toBe('personal');
+  });
+
+  test('refuses the active account', async () => {
+    const { d, kc } = await depsForRemove();
+    const r = await removeAccount(d, 'personal');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('active account');
+    expect(kc.store.has(vaultService('personal'))).toBe(true);
+    expect(d.state.accounts.personal).toBeDefined();
+  });
+
+  test('refuses when the pair is live even if activeAccount is stale', async () => {
+    const { d, kc } = await depsForRemove();
+    d.state.activeAccount = 'personal';
+    kc.store.set(LIVE_SERVICE, blob('at-w9', 'rt-w')); // work's refresh token is live
+    const r = await removeAccount(d, 'work');
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('currently live');
+    expect(kc.store.has(vaultService('work'))).toBe(true);
+  });
+
+  test('unknown account', async () => {
+    const { d } = await depsForRemove();
+    const r = await removeAccount(d, 'ghost');
+    expect(r).toEqual({ ok: false, reason: 'unknown account "ghost"' });
+  });
+
+  test('idempotent when the vault keychain entry is already gone', async () => {
+    const { d, kc } = await depsForRemove();
+    kc.store.delete(vaultService('work'));
+    expect(await removeAccount(d, 'work')).toEqual({ ok: true });
+    expect(d.state.accounts.work).toBeUndefined();
+  });
+
+  test('unreadable live slot does not block removing a parked entry', async () => {
+    const { d, kc } = await depsForRemove();
+    const inner = kc;
+    d.kc = { store: inner.store, async read(s) { if (s === LIVE_SERVICE) throw new Error('locked'); return inner.read(s); }, write: (s, v) => inner.write(s, v), remove: (s) => inner.remove(s) } as typeof kc;
+    expect(await removeAccount(d, 'work')).toEqual({ ok: true });
+    expect(inner.store.has(vaultService('work'))).toBe(false);
   });
 });
