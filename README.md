@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/brunoqgalvao/ccx/releases"><img src="https://img.shields.io/github/v/release/brunoqgalvao/ccx?color=818cf8" alt="release"/></a>
-  <img src="https://img.shields.io/badge/tests-154%20passing-9ece6a" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-235%20passing-9ece6a" alt="tests"/>
   <img src="https://img.shields.io/badge/platform-macOS-16161e" alt="macOS"/>
   <img src="https://img.shields.io/badge/runtime-bun-f7768e" alt="bun"/>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-e0af68" alt="MIT"/></a>
@@ -51,7 +51,7 @@ model-scoped weekly), and:
 
 No proxy, no MITM, no telemetry: your tokens never leave the Keychain, and
 switching happens at process boundaries. ~2k lines of Bun/TypeScript, zero
-runtime dependencies, 129 tests.
+runtime dependencies, 235 tests.
 
 > **Fair-use note:** ccx orchestrates accounts *you own and pay for* — think
 > work + personal subscription. It is not a credential-sharing tool.
@@ -65,7 +65,8 @@ milestone.
 
 - macOS (credentials live in the macOS Keychain; there is no Linux/Windows path)
 - [Bun](https://bun.sh) ≥ 1.0 (`curl -fsSL https://bun.sh/install | bash`)
-- [Claude Code](https://claude.com/claude-code) installed and on `PATH`
+- [Claude Code](https://claude.com/claude-code) installed — on `PATH`, or at the
+  default `~/.claude/local/claude` (ccx finds it either way; see below)
 - Two Anthropic subscription accounts you can `/login` to
 
 ## Install
@@ -82,16 +83,38 @@ which ccx   # should resolve to $HOME/.bun/bin/ccx
 `which ccx` comes up empty, add `export PATH="$HOME/.bun/bin:$PATH"` to your
 `~/.zshrc`.
 
+### If `claude` is an alias
+
+Claude Code's local installer writes `alias claude="$HOME/.claude/local/claude"`
+into your rc file instead of putting the binary on `PATH`. Aliases only exist in
+interactive shells, so nothing ccx spawns can see one — which is why `claude`
+can work when *you* type it while every ccx launch fails.
+
+ccx handles this: it falls back to `~/.claude/local/claude` and
+`~/.local/bin/claude`, so an alias-only install works untouched. `ccx doctor`
+tells you which one it resolved. If you would rather other tools find it too,
+replace the alias with a real `PATH` entry:
+
+```bash
+export PATH="$HOME/.claude/local:$PATH"   # in ~/.zshrc, instead of the alias
+```
+
 ## Setup
 
 ```
-1. claude   → /login as account 1 → exit
-2. ccx import personal
-3. claude   → /login as account 2 → exit
-4. ccx import work
-5. ccx doctor        # everything ✓
-6. ccx status        # both accounts' gauges
+1. ccx doctor        # environment check — do this FIRST, before any /login
+2. claude   → /login as account 1 → exit
+3. ccx import personal
+4. claude   → /login as account 2 → exit
+5. ccx import work
+6. ccx doctor        # everything ✓
+7. ccx status        # both accounts' gauges
 ```
+
+Step 1 is deliberately before the login rounds: it catches a missing `claude`
+or an unreadable Keychain in two seconds, rather than after you have already
+logged in and out of two accounts. The per-account checks simply report
+"missing" until you import, which is expected at that point.
 
 Account names are whatever you pass to `ccx import` — they become the keys
 of `state.accounts` and the `ccx-vault-<name>` Keychain services. There is no
@@ -113,7 +136,7 @@ separate "account names" config entry.
 | `ccx remove <name> [--force]` | Deletes `<name>`'s vault Keychain entry and forgets its state (account entry, notifier keys, expiry-hint mute). Refuses the active account and any account whose token pair is currently in the live slot — `ccx swap` off it first. Asks for confirmation on a TTY; `--force` skips it (and is required non-interactively). Local-only: the OAuth token is not revoked upstream, and `~/.ccx/history/` is untouched, so `ccx stats` still shows the account in past periods. |
 | `ccx sync` | Manually copies the live slot back into its owning vault entry (normally runs automatically on launcher exit and on the next `ccx` invocation if a sync was deferred). |
 | `ccx statusline` | Reads Claude Code's statusline JSON from stdin, merges it into the active account's snapshot, tees it to the onwatch bridge file, pipes it through the configured render command, and appends ccx's both-account segment. Wire it into `~/.claude/settings.json` (below). |
-| `ccx doctor` | Self-checks: Keychain round-trip, live-slot readability, per-account vault + profile/usage endpoint reachability, blob-size headroom, `claude` on `PATH`, and whether the statusline is wired to `ccx statusline`. |
+| `ccx doctor` | Self-checks: Keychain round-trip, live-slot readability, per-account vault + profile/usage endpoint reachability, blob-size headroom, that the `claude` binary is resolvable (and whether it is on `PATH` or only found at a known install location), and whether the statusline is wired to `ccx statusline`. Safe to run before any account is imported — run it first. |
 
 Optional alias migration (replaces the current bare-`claude` alias):
 `alias cc="ccx"` — `--dangerously-skip-permissions` is already applied by
@@ -294,7 +317,7 @@ This is the manual E2E checklist from the plan. It is the only part of
 been run yet — that is out of scope for this change and left to the human
 operator. Perform in order; each line must pass before the next:
 
-1. `ccx doctor` → keychain round-trip ✓, claude on PATH ✓.
+1. `ccx doctor` → keychain round-trip ✓, claude binary ✓.
 2. `ccx import <name-for-current-login>` → prints the account email.
 3. `ccx status` → live gauges for that account (compare against `/usage` in claude).
 4. In `claude`: `/login` to the second account, exit. `ccx import <other-name>`.

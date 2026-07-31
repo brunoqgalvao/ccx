@@ -1,3 +1,4 @@
+import { requireClaude } from './claudebin';
 import { parseTokens } from './creds';
 import type { Deps } from './deps';
 import type { AccountState } from './types';
@@ -54,7 +55,7 @@ export async function spawnClaudePinned(args: string[], token: string, account?:
   // CCX_ACCOUNT lets `ccx statusline` attribute this session's gauges to the pinned
   // account — a pinned session normally runs on a NON-active account, so merging its
   // statusline into state.activeAccount cross-contaminates both snapshots.
-  const p = Bun.spawn(['claude', ...args], {
+  const p = Bun.spawn([requireClaude(), ...args], {
     stdin: 'inherit', stdout: 'inherit', stderr: 'inherit',
     env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token, ...(account ? { CCX_ACCOUNT: account } : {}) },
   });
@@ -162,7 +163,7 @@ export function needsWarm(account: AccountState, now: Date): boolean {
 
 /** Silent variant for warm pings: no terminal stdio, output discarded. */
 export async function spawnClaudeQuiet(args: string[], token: string): Promise<number> {
-  const p = Bun.spawn(['claude', ...args], {
+  const p = Bun.spawn([requireClaude(), ...args], {
     stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
     env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: token },
   });

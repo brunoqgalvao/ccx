@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { requireClaude } from './claudebin';
 import type { Deps } from './deps';
 import { assessFailover } from './failover';
 import type { Candidate, ExpiryHint } from './picker';
@@ -49,7 +50,7 @@ export async function spawnClaude(args: string[], account?: string): Promise<num
   // process) can attribute the session's gauges to the account that actually serves it,
   // instead of trusting state.activeAccount — which another terminal may have moved.
   const env = account ? { ...process.env, CCX_ACCOUNT: account } : process.env;
-  const p = Bun.spawn(['claude', ...args], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit', env });
+  const p = Bun.spawn([requireClaude(), ...args], { stdin: 'inherit', stdout: 'inherit', stderr: 'inherit', env });
   return await p.exited;
 }
 

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { CLAUDE_MISSING_MESSAGE, resolveClaude } from './claudebin';
 import type { Deps } from './deps';
 import { parseTokens } from './creds';
 import { escapeSecurityArg, LIVE_SERVICE, SECURITY_LINE_BUDGET, vaultService } from './keychain';
@@ -76,8 +77,17 @@ export async function runDoctor(d: Deps): Promise<number> {
     checks.push({ name: `usage:${name}`, ok: usage.ok, detail: usage.ok ? `${usage.gauges.length} gauges` : failDetail((usage as any).status), hard: false });
   }
 
-  // 4. claude binary
-  checks.push({ name: 'claude on PATH', ok: !!Bun.which('claude'), detail: Bun.which('claude') ?? 'not found', hard: true });
+  // 4. claude binary — resolvable is what matters, not PATH specifically: ccx spawns the
+  // resolved path, so an alias-only install still launches. Report the caveat, not a failure.
+  const claude = resolveClaude();
+  checks.push({
+    name: 'claude binary', ok: !!claude, hard: true,
+    detail: !claude
+      ? CLAUDE_MISSING_MESSAGE
+      : claude.onPath
+        ? claude.path
+        : `${claude.path} (not on PATH — ccx resolves it directly; add \`export PATH="$HOME/.claude/local:$PATH"\` if other tools need it)`,
+  });
 
   // 5. statusline wiring (informational)
   let wired = false;
